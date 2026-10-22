@@ -7,8 +7,10 @@ The receiver acknowledges CAN traffic and keeps device time across USB fragments
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
+import tempfile
+from pathlib import Path
 import struct
 import threading
 import time
@@ -56,6 +58,7 @@ class StreamDecoder:
         self.pending = bytearray()
         self.latest = None
         self.offset = None
+        self.clock_anchor = None
         self.last_by_id = {}
 
     def _stamp(self, counter: int, key: tuple, now: float) -> float | None:
@@ -68,14 +71,25 @@ class StreamDecoder:
         # Delayed/duplicate packets must not refresh age or be mistaken for a clock reset.
         if tick <= self.last_by_id.get(key, -1):
             return None
-        if self.offset is None:
-            self.offset = now - tick / 1e6
+        if self.clock_anchor is not None and tick > self.latest:
+            device_step = (tick - self.clock_anchor[0]) / 1e6
+            host_step = max(0.0, now - self.clock_anchor[1])
+            if device_step > host_step * 1.01 + .05:
+                raise TransportError(f'adapter timestamp jumped forward ({device_step:.6f}s device, '
+                                     f'{host_step:.6f}s host); reopen explicitly')
+        # The tested clones run about0.2% fast. Only lower the offset: queued
+        # or delayed packets must never move the time origin forward.
+        observed_offset = now - tick / 1e6
+        if self.offset is None or observed_offset < self.offset:
+            # Anchor the rate check at the least delayed sample, not the latest
+            # dequeued one: buffered traffic can catch up faster than wall time.
+            self.clock_anchor = (tick, now)
+        self.offset = observed_offset if self.offset is None else min(self.offset, observed_offset)
         stamp = self.offset + tick / 1e6
-        if stamp > now + 0.1:
-            raise TransportError('adapter timestamp jumped forward; reopen explicitly')
         self.last_by_id[key] = tick
-        self.latest = tick if self.latest is None else max(tick, self.latest)
-        return min(stamp, now)
+        if self.latest is None or tick > self.latest:
+            self.latest = tick
+        return stamp
 
     def feed(self, data: bytes, now: float) -> list[Frame]:
         self.pending.extend(data)
@@ -107,8 +121,8 @@ class StreamDecoder:
                 counter = struct.unpack_from('<Q', record, 4)[0]
                 stamp = self._stamp(counter, (can_id, flags), now)
                 if stamp is not None:
-                    out.append(Frame(can_id, record[28:28+length], bool(flags & 0x10),
-                                     bool(flags & 0x20), stamp, extended, remote, bool(flags & 0x40)))
+                    out.append((Frame(can_id, record[28:28+length], bool(flags & 0x10),
+                                      bool(flags & 0x20), stamp, extended, remote, bool(flags & 0x40)), self.offset))
             elif kind in (2, 3):
                 if size < 16:
                     raise TransportError('short controller status record')
@@ -118,7 +132,10 @@ class StreamDecoder:
                 raise TransportError('CAN receive overrun')
             elif kind not in (4, 0x100):
                 raise TransportError(f'unknown USB record type {kind:#x}')
-        return out
+        # Normalize a whole transfer with its final offset so several queued
+        # frames retain their ordering instead of sharing the same host time.
+        return [replace(frame, received_at=min(now, frame.received_at + self.offset - offset))
+                for frame, offset in out]
 
 
 def _usb():
@@ -164,11 +181,18 @@ class XcanTransport:
         self._worker = None
         self._device = None
         self._claimed = False
+        self._owner_file = None
         with self._owners_lock:
             if channel in self._owners:
                 raise TransportError(f'{channel} is already open')
             self._owners.add(channel)
         try:
+            import fcntl
+            self._owner_file = (Path(tempfile.gettempdir()) / f'a1xy-{channel.replace(":", "-")}.lock').open('a+b')
+            try:
+                fcntl.flock(self._owner_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise TransportError(f'{channel} is already open in another process') from exc
             self._usb, backend = _usb()
             devices = [d for d in self._usb.core.find(find_all=True, idVendor=VID, idProduct=PID,
                                                      backend=backend) if _channel(d) == channel]
@@ -293,6 +317,8 @@ class XcanTransport:
                     self._usb.util.dispose_resources(self._device)
                 with self._owners_lock:
                     self._owners.discard(self.channel)
+                if self._owner_file is not None:
+                    self._owner_file.close()
                 with self._condition:
                     self._closed = True
                     self._condition.notify_all()
