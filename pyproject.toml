@@ -1,0 +1,26 @@
+[project]
+name = "a1xy-sdk"
+version = "0.1.0"
+description = "Independent Galaxea A1X/A1Y command codec and native XCAN USB transport"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = ["numpy==2.4.6"]
+
+[project.optional-dependencies]
+usb = ["pyusb==1.3.1", "libusb-package==1.0.26.4"]
+
+[project.urls]
+Repository = "https://github.com/dtecx/a1xy-sdk"
+
+[dependency-groups]
+dev = ["pytest==9.1.1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/a1xy_sdk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

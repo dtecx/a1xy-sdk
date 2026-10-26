@@ -144,7 +144,7 @@ def _usb():
         import usb.util
         import libusb_package
     except ImportError as exc:
-        raise TransportError('install native USB dependencies: uv sync --extra a1xy') from exc
+        raise TransportError('install native USB dependencies: pip install "a1xy-sdk[usb]"') from exc
     return usb, libusb_package.get_libusb1_backend()
 
 
