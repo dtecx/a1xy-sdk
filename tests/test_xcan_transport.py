@@ -234,3 +234,65 @@ def test_abrupt_clock_jump_is_not_accepted_as_normal_drift():
     d.feed(rx(100), 10)
     with pytest.raises(TransportError, match='timestamp'):
         d.feed(rx(1_000_100), 10.005)
+
+
+def test_windows_ownership_locks_first_byte_and_releases_on_close(usb_rig, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    r = usb_rig
+    calls = []
+    def locking(fd, mode, count):
+        import os
+        calls.append((os.lseek(fd, 0, os.SEEK_CUR), mode, count))
+    monkeypatch.setattr(r.module, 'sys', SimpleNamespace(platform='win32'), raising=False)
+    monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=locking))
+    bus = r.module.XcanTransport('usb:1.2')
+    owner_file = bus._owner_file
+    try:
+        assert calls == [(0, 2, 1)]
+        assert owner_file.seek(0, 2) >= 1
+    finally:
+        bus.shutdown()
+    assert owner_file.closed and 'usb:1.2' not in bus._owners
+
+
+def test_windows_lock_contention_fails_before_usb_and_cleans_owner(usb_rig, monkeypatch):
+    import errno
+    import sys
+    from types import SimpleNamespace
+    r = usb_rig
+    def busy(*args):
+        raise OSError(errno.EACCES, 'locked')
+    monkeypatch.setattr(r.module, 'sys', SimpleNamespace(platform='win32'), raising=False)
+    monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=busy))
+    def forbid_usb():
+        raise RuntimeError('USB accessed before ownership')
+    monkeypatch.setattr(r.module, '_usb', forbid_usb)
+    with pytest.raises(TransportError, match='already open in another process'):
+        r.module.XcanTransport('usb:1.2')
+    assert 'usb:1.2' not in r.module.XcanTransport._owners
+
+
+def test_failed_initialization_releases_process_lock_for_retry(usb_rig, monkeypatch):
+    r = usb_rig
+    usb = r.module._usb
+    def fail():
+        raise TransportError('missing libusb')
+    monkeypatch.setattr(r.module, '_usb', fail)
+    with pytest.raises(TransportError, match='missing libusb'):
+        r.module.XcanTransport('usb:1.2')
+    monkeypatch.setattr(r.module, '_usb', usb)
+    r.module.XcanTransport('usb:1.2').shutdown()
+
+
+def test_dispose_failure_still_releases_process_lock(usb_rig, monkeypatch):
+    r = usb_rig
+    bus = r.module.XcanTransport('usb:1.2')
+    owner_file = bus._owner_file
+    def fail(*args):
+        raise OSError('dispose failed')
+    monkeypatch.setattr(bus._usb.util, 'dispose_resources', fail)
+    with pytest.raises(OSError, match='dispose failed'):
+        bus.shutdown()
+    assert owner_file.closed and 'usb:1.2' not in bus._owners
+    assert bus.closed

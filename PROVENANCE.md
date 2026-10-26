@@ -5,6 +5,11 @@ The Python sources were extracted from `dtecx/a1xy-teleop` at
 changes under the original `src/a1xy_sdk` prefix, produced by `git subtree split`.
 Protocol and transport regression tests and the receive-only example were moved with the code.
 
+SDK 0.2.0 additionally extracts hardware lifecycle and measured-state checks from
+`a1xy-teleop` commit `92fa5ef` (`src/a1xy_teleop/robot/a1xy.py` and `robot/base.py`).
+The corresponding lifecycle regression tests were reused; teleop retains its application and active
+gripper policy. This follow-up preserves the existing protocol encoding and guarded release command.
+
 The arm codec was developed using Galaxea ATC V2.0.4 analysis headers. Access to a newer official
 SDK and clarification of firmware control-mode semantics remain pending. No official SDK archive,
 vendor binary, firmware or robot mesh is included in this package.

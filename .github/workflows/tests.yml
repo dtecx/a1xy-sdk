@@ -12,7 +12,4 @@ jobs:
         with:
           version: "0.12.5"
       - run: uv sync --locked
-      - if: runner.os != 'Windows'
-        run: uv run --locked pytest -q
-      - if: runner.os == 'Windows'
-        run: uv run --locked pytest -q tests/test_sdk.py tests/test_a1xy_protocol.py
+      - run: uv run --locked pytest -q

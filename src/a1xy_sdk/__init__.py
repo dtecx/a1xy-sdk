@@ -1,4 +1,5 @@
-"""A1XY wire codec and native USB transport, independent of the teleoperation app."""
-from .types import Command
+"""A1XY hardware lifecycle, wire codec and native USB transport."""
+from .types import Command, State
+from .arm import Arm, ArmError
 
-__all__ = ["Command"]
+__all__ = ["Arm", "ArmError", "Command", "State"]

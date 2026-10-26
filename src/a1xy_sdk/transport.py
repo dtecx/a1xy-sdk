@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
+import errno
 import re
+import sys
 import tempfile
 from pathlib import Path
 import struct
@@ -187,12 +189,25 @@ class XcanTransport:
                 raise TransportError(f'{channel} is already open')
             self._owners.add(channel)
         try:
-            import fcntl
             self._owner_file = (Path(tempfile.gettempdir()) / f'a1xy-{channel.replace(":", "-")}.lock').open('a+b')
             try:
-                fcntl.flock(self._owner_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise TransportError(f'{channel} is already open in another process') from exc
+                if sys.platform == 'win32':
+                    import msvcrt
+                    # Lock a real byte at a fixed offset; closing the file releases it.
+                    self._owner_file.seek(0, 2)
+                    if self._owner_file.tell() == 0:
+                        self._owner_file.write(b'\0')
+                        self._owner_file.flush()
+                    self._owner_file.seek(0)
+                    msvcrt.locking(self._owner_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self._owner_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise TransportError(f'{channel} is already open in another process; '
+                                         'close its owning application before retrying') from exc
+                raise
             self._usb, backend = _usb()
             devices = [d for d in self._usb.core.find(find_all=True, idVendor=VID, idProduct=PID,
                                                      backend=backend) if _channel(d) == channel]
@@ -265,6 +280,11 @@ class XcanTransport:
                 self._error = TransportError(f'{self.channel}: receive failed: {exc}')
                 self._condition.notify_all()
 
+    @property
+    def closed(self) -> bool:
+        """True after shutdown releases ownership, including cleanup-error paths."""
+        return self._closed
+
     def recv(self, timeout: float = 0) -> Frame | None:
         deadline = time.perf_counter() + timeout
         with self._condition:
@@ -313,12 +333,16 @@ class XcanTransport:
                     finally:
                         self._usb.util.release_interface(self._device, 0)
             finally:
-                if self._device is not None:
-                    self._usb.util.dispose_resources(self._device)
-                with self._owners_lock:
-                    self._owners.discard(self.channel)
-                if self._owner_file is not None:
-                    self._owner_file.close()
-                with self._condition:
-                    self._closed = True
-                    self._condition.notify_all()
+                try:
+                    if self._device is not None:
+                        self._usb.util.dispose_resources(self._device)
+                finally:
+                    with self._owners_lock:
+                        self._owners.discard(self.channel)
+                    try:
+                        if self._owner_file is not None:
+                            self._owner_file.close()
+                    finally:
+                        with self._condition:
+                            self._closed = True
+                            self._condition.notify_all()

@@ -1,7 +1,7 @@
 [project]
 name = "a1xy-sdk"
-version = "0.1.0"
-description = "Independent Galaxea A1X/A1Y command codec and native XCAN USB transport"
+version = "0.2.0"
+description = "Independent Galaxea A1X/A1Y arm lifecycle, CAN FD codec and native XCAN USB transport"
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = ["numpy==2.4.6"]
